@@ -1011,6 +1011,13 @@ Batch:
           const importFormMode =
             opts.form || (!file && (await getConfigValue('form-mode')) === 'true');
           if (importFormMode) {
+            // The wizard picks a single bean, so an explicit blend would be dropped silently.
+            if (opts.blend !== undefined) {
+              throw new PrvrsError(
+                'INVALID_ARGUMENT',
+                '--blend cannot be combined with --form. Pass the file and --blend without --form to import a blend.'
+              );
+            }
             p.intro('Import Artisan Roast');
 
             const filePathRaw = await p.text({
@@ -1374,6 +1381,14 @@ Notes:
           throw new PrvrsError(
             'INVALID_ARGUMENT',
             '--blend cannot be combined with --coffee-id, --auto-match or --prompt-each.'
+          );
+        }
+
+        if (watchBlend !== undefined && opts.form) {
+          // The wizard picks a single bean, so an explicit blend would be dropped silently.
+          throw new PrvrsError(
+            'INVALID_ARGUMENT',
+            '--blend cannot be combined with --form. Pass the directory and --blend without --form to watch for a blend.'
           );
         }
 
