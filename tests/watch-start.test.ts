@@ -1069,6 +1069,90 @@ describe('startWatch', () => {
     await rm(watchDir, { recursive: true, force: true });
   });
 
+  it('imports every file as the session blend when --blend is set', async () => {
+    const watchDir = await mkdtemp(join(tmpdir(), 'purvey-watch-blend-'));
+    const runtime = createRuntime();
+    runtime.roastImporter.mockResolvedValue(createImportResult(801));
+    const blend = [
+      { coffeeId: 7, percent: 60 },
+      { coffeeId: 12, percent: 40 },
+    ];
+
+    const sessionPromise = startWatch(
+      {} as never,
+      'user-blend',
+      watchDir,
+      { coffeeId: 7, coffeeName: 'A + B', blend, batchPrefix: 'House', commitMode: 'batch' },
+      runtime.runtime
+    );
+    await sleep(10);
+    await writeFile(join(watchDir, 'house.alog'), 'content');
+    runtime.emitFileEvent('house.alog');
+    await sleep(10);
+    runtime.emitSignal('SIGINT');
+    const session = await sessionPromise;
+
+    expect(runtime.roastImporter).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName: 'house.alog', coffeeId: 7, blend })
+    );
+    expect(session.blend).toEqual(blend);
+    expect(session.imports[0]).toMatchObject({ status: 'success', selectedBlend: blend });
+    await rm(watchDir, { recursive: true, force: true });
+  });
+
+  it('imports an auto-matched blend from the classifier with its percents', async () => {
+    const watchDir = await mkdtemp(join(tmpdir(), 'purvey-watch-ai-blend-'));
+    const runtime = createRuntime();
+    runtime.runtime.inventoryLister = vi.fn().mockResolvedValue([
+      { id: 7, coffee_catalog: { name: 'Brazil Santos', source: 'A', country: 'Brazil' } },
+      { id: 9, coffee_catalog: { name: 'Ethiopia Guji', source: 'B', country: 'Ethiopia' } },
+    ]);
+    classifyRoastMock.mockResolvedValue({
+      match: { inventoryId: 7, coffeeName: 'Brazil Santos', confidence: 80, reasoning: 'r' },
+      blend: {
+        components: [
+          { inventoryId: 7, coffeeName: 'Brazil Santos', percent: 50 },
+          { inventoryId: 9, coffeeName: 'Ethiopia Guji', percent: 50 },
+        ],
+        confidence: 80,
+        reasoning: 'two named',
+        percentSource: 'even',
+      },
+    });
+    runtime.roastImporter.mockResolvedValue(createImportResult(802));
+
+    const sessionPromise = startWatch(
+      {} as never,
+      'user-ai-blend',
+      watchDir,
+      {
+        coffeeId: 0,
+        coffeeName: 'auto-match',
+        batchPrefix: 'Roast',
+        commitMode: 'batch',
+        autoMatch: true,
+      },
+      runtime.runtime
+    );
+    await sleep(10);
+    await writeFile(join(watchDir, 'mix.alog'), 'content');
+    runtime.emitFileEvent('mix.alog');
+    await sleep(10);
+    runtime.emitSignal('SIGINT');
+    await sessionPromise;
+
+    expect(runtime.roastImporter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        coffeeId: 7,
+        blend: [
+          { coffeeId: 7, percent: 50 },
+          { coffeeId: 9, percent: 50 },
+        ],
+      })
+    );
+    await rm(watchDir, { recursive: true, force: true });
+  });
+
   it('checks later inventory pages before trusting supplier uniqueness', async () => {
     const watchDir = await mkdtemp(join(tmpdir(), 'purvey-watch-supplier-pagination-'));
     const runtime = createRuntime();

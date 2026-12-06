@@ -289,7 +289,8 @@ export function createWatchRoastImporter(credentialContext: CredentialContext): 
       await client.roasts.import({
         fileContent: args.fileContent,
         fileName: args.fileName,
-        coffeeId: args.coffeeId,
+        // A blend names every coffee; the API takes the primary from it.
+        ...(args.blend !== undefined ? { blend: args.blend } : { coffeeId: args.coffeeId }),
         // A roast placed by id takes that batch's name, so the name is sent only without one.
         ...(args.batchId !== undefined ? { batchId: args.batchId } : { batchName: args.batchName }),
         ozIn: args.ozIn,
@@ -964,6 +965,7 @@ Notes:
     .description('Import an Artisan .alog file and create a new roast profile')
     .argument('[file]', 'Path to .alog file (or use --form for interactive mode)')
     .option('--coffee-id <id>')
+    .option('--blend <coffee-id[:percent]>', '', collectBlendEntry)
     .option('--batch-id <uuid>')
     .option('--batch-name <name>')
     .option('--oz-in <oz>')
@@ -975,13 +977,17 @@ Notes:
       `
 Examples:
   purvey roast import ~/artisan/ethiopia-guji.alog --coffee-id 7 --pretty
+  purvey roast import house.alog --blend 7:60 --blend 12:40
+  purvey roast import house.alog --blend 7 --blend 12   # even split
   purvey roast import roast.alog --coffee-id 42 --oz-in 16
   purvey roast import roast.alog --coffee-id 7 --batch-name "Ethiopia Guji #3" --roast-notes "Faster development"
   purvey roast import roast.alog --coffee-id 7 --roast-targets "Aim for 18% development"
   purvey roast import second.alog --coffee-id 7 --batch-id 7c1d4e2a-9b3f-4a6c-8d5e-2f1a0b9c8d7e
   purvey roast import --form     # interactive wizard (browse files + select bean)
 
-Required: <file> path and --coffee-id (unless using --form)
+Required: <file> path and --coffee-id, or --blend for several coffees (unless using --form)
+  --blend takes <coffee-id>[:<percent>], repeated once per coffee (two to eight). Percents add up to 100, or leave all off for an even split.
+  Do not combine --blend with --coffee-id.
   .alog files are exported from Artisan roast logging software.
   Imports temperature curve, roast events, and milestone timing.
   oz-in is auto-extracted from the .alog file if present; --oz-in overrides it.
@@ -1142,15 +1148,25 @@ Batch:
           const fileContent = await readFile(filePath, 'utf-8');
           const fileName = basename(filePath);
 
-          // 3. Parse --coffee-id
-          if (!opts.coffeeId) {
+          // 3. Parse --coffee-id or --blend
+          const blend = parseBlendOption(opts.blend);
+          if (!opts.coffeeId && blend === undefined) {
             throw new PrvrsError(
               'INVALID_ARGUMENT',
-              'Missing --coffee-id. Use --form for interactive mode.'
+              'Missing --coffee-id or --blend. Use --form for interactive mode.'
+            );
+          }
+          if (opts.coffeeId && blend !== undefined) {
+            throw new PrvrsError(
+              'INVALID_ARGUMENT',
+              'Use either --coffee-id or --blend, not both. A blend names every coffee of the roast.'
             );
           }
 
-          const coffeeId = parseRoastInt4Id(opts.coffeeId as string, '--coffee-id');
+          const coffeeId =
+            blend !== undefined
+              ? blend[0]!.coffeeId
+              : parseRoastInt4Id(opts.coffeeId as string, '--coffee-id');
           const batchTarget = parseRoastBatchTarget(opts);
 
           // 4. Parse --oz-in if provided
@@ -1181,7 +1197,7 @@ Batch:
             await client.roasts.import({
               fileContent,
               fileName,
-              coffeeId,
+              ...(blend !== undefined ? { blend } : { coffeeId }),
               ...batchTarget,
               ozIn,
               roastNotes: opts.roastNotes as string | undefined,
@@ -1299,6 +1315,7 @@ Notes:
     .description('Watch a directory for new .alog files and queue or auto-import them')
     .argument('[directory]', 'Directory to watch for .alog files')
     .option('--coffee-id <id>')
+    .option('--blend <coffee-id[:percent]>', '', collectBlendEntry)
     .option('--batch-prefix <name>')
     .option('--prompt-each')
     .option('--auto-match')
@@ -1315,6 +1332,7 @@ Examples:
   purvey roast watch ~/artisan/ --coffee-id 7
   purvey roast watch ~/artisan/ --coffee-id 42 --batch-prefix "Colombia Huila"
   purvey roast watch ~/artisan/ --auto-match
+  purvey roast watch ~/artisan/ --blend 7:60 --blend 12:40
   purvey roast watch ~/artisan/ --coffee-id 7 --commit-mode individual
   purvey roast watch ~/artisan/ --prompt-each
   purvey roast watch --resume      # continue a previous session
@@ -1324,6 +1342,8 @@ Notes:
   Runs continuously until Ctrl+C. New .alog files detected in the directory
   are queued or imported as roast profiles depending on commit mode.
   --auto-match and --coffee-id are mutually exclusive.
+  --blend (repeat per coffee, <coffee-id>[:<percent>], two to eight) imports every file as that blend; it excludes --coffee-id, --auto-match and --prompt-each.
+  --auto-match imports a roast as a blend when its metadata names several stocked coffees; the classifier splits the percents evenly. Roast metadata that does not clearly name them goes to review.
   --commit-mode defaults to batch: roasts are queued, then saved together
   into one new batch named by --batch-prefix when you stop. The session is one
   batch even when the name was used before or the session runs past midnight.
@@ -1348,6 +1368,14 @@ Notes:
         const parsedCommitMode = parseWatchCommitMode(opts.commitMode);
         const parsedOzIn = parseWatchOptionalPositiveNumber(opts.ozIn, '--oz-in');
         const autoMatch = Boolean(opts.autoMatch);
+        const watchBlend = parseBlendOption(opts.blend);
+
+        if (watchBlend !== undefined && (opts.coffeeId || autoMatch || opts.promptEach)) {
+          throw new PrvrsError(
+            'INVALID_ARGUMENT',
+            '--blend cannot be combined with --coffee-id, --auto-match or --prompt-each.'
+          );
+        }
 
         if (autoMatch && opts.coffeeId) {
           throw new PrvrsError(
@@ -1376,6 +1404,7 @@ Notes:
             {
               coffeeId: saved.coffeeId,
               coffeeName: saved.coffeeName,
+              blend: saved.blend,
               batchPrefix: saved.batchPrefix,
               promptEach: Boolean(saved.promptEach),
               autoMatch: Boolean(saved.autoMatch),
@@ -1544,10 +1573,10 @@ Notes:
             ? opts.roastTargets.trim()
             : undefined;
 
-        if (!autoMatch && !opts.coffeeId) {
+        if (!autoMatch && !opts.coffeeId && watchBlend === undefined) {
           throw new PrvrsError(
             'INVALID_ARGUMENT',
-            'Missing --coffee-id. Use --form for interactive mode or --auto-match to let AI pick the bean.'
+            'Missing --coffee-id or --blend. Use --form for interactive mode or --auto-match to let AI pick the bean.'
           );
         }
 
@@ -1558,6 +1587,17 @@ Notes:
           // Placeholder values — auto-match resolves per-file at runtime
           coffeeId = 0;
           coffeeName = 'auto-match';
+        } else if (watchBlend !== undefined) {
+          // The primary coffee names the session; the API checks ownership of every component.
+          coffeeId = watchBlend[0]!.coffeeId;
+          const sessionToken = await requireCurrentSessionToken(credentialContext);
+          const names = await Promise.all(
+            watchBlend.map(async (entry) => {
+              const item = await getInventory(entry.coffeeId, sessionToken);
+              return item.coffee_catalog?.name ?? `Coffee #${entry.coffeeId}`;
+            })
+          );
+          coffeeName = names.join(' + ');
         } else {
           coffeeId = parsedCoffeeId as number;
 
@@ -1579,6 +1619,7 @@ Notes:
           {
             coffeeId,
             coffeeName,
+            ...(watchBlend !== undefined ? { blend: watchBlend } : {}),
             batchPrefix,
             commitMode: parsedCommitMode,
             promptEach: Boolean(opts.promptEach),

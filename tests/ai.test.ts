@@ -128,6 +128,35 @@ describe('classifyRoast SDK contract', () => {
     delete process.env.PURVEYORS_BASE_URL;
   });
 
+  it('passes a blend result through and omits it for single-coffee responses', async () => {
+    const { classifyRoast } = await import('../src/lib/cherry.js');
+    const blend = {
+      components: [
+        { inventoryId: 1, coffeeName: 'A', percent: 50 },
+        { inventoryId: 2, coffeeName: 'B', percent: 50 },
+      ],
+      confidence: 80,
+      reasoning: 'r',
+      percentSource: 'even',
+    };
+    const match = { inventoryId: 1, coffeeName: 'A', confidence: 80, reasoning: 'r' };
+    const respond = (body: unknown) =>
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
+    const input = { alogMetadata: { title: 'Test' }, inventory: [] };
+    const client = authenticatedClient() as unknown as Parameters<typeof classifyRoast>[0];
+
+    vi.stubGlobal('fetch', respond({ match, blend }));
+    expect((await classifyRoast(client, input)).blend).toEqual(blend);
+    vi.stubGlobal('fetch', respond({ match }));
+    expect(await classifyRoast(client, input)).toEqual({ match });
+  });
+
   it('does not route the canonical classifier through the legacy web-base override', async () => {
     const { classifyRoast } = await import('../src/lib/cherry.js');
     process.env.PURVEYORS_BASE_URL = 'https://www.purveyors.example.test';
