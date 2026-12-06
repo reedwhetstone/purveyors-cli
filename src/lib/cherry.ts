@@ -15,6 +15,18 @@ export interface ClassifyRoastResult {
     confidence: number;
     reasoning: string;
   } | null;
+  /**
+   * Present when the roast looks like a blend of stocked coffees. `match` is
+   * then the blend's primary coffee. Percents are an even split.
+   */
+  blend?: ClassifiedRoastBlend | null;
+}
+
+export interface ClassifiedRoastBlend {
+  components: Array<{ inventoryId: number; coffeeName: string; percent: number }>;
+  confidence: number;
+  reasoning: string;
+  percentSource: 'even';
 }
 
 /** Published pre-0.32 structural input retained for downstream package consumers. */
@@ -167,7 +179,11 @@ export async function classifyRoast(
   );
 
   // Keep the historical library contract tolerant of an omitted match.
+  // `blend` arrives with Parchment API releases that classify blends; older
+  // responses and older SDK types simply omit it.
+  const blend = (data as { blend?: ClassifiedRoastBlend | null }).blend;
   return {
     match: data.match ?? null,
+    ...(blend ? { blend } : {}),
   };
 }

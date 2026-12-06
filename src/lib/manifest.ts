@@ -1575,8 +1575,13 @@ const commandGroups: CliCommandGroupContract[] = [
         options: [
           {
             flags: '--coffee-id <id>',
-            description: 'Inventory ID of the coffee you roasted (not a catalog ID)',
-            requiredInFlagMode: true,
+            description:
+              'Inventory ID of the coffee you roasted (not a catalog ID); required unless you pass --blend',
+          },
+          {
+            flags: '--blend <coffee-id[:percent]>',
+            description:
+              'One coffee of a blend, as <coffee-id> or <coffee-id>:<percent>; repeat for each coffee, two to eight in all. Percents add up to 100, or leave them all off to split the roast evenly. Use instead of --coffee-id',
           },
           {
             flags: '--batch-id <uuid>',
@@ -1699,7 +1704,12 @@ const commandGroups: CliCommandGroupContract[] = [
           {
             flags: '--coffee-id <inventory_id>',
             description:
-              'Inventory ID to attach every new roast to; required unless you use --auto-match, --resume, or --form',
+              'Inventory ID to attach every new roast to; required unless you use --auto-match, --blend, --resume, or --form',
+          },
+          {
+            flags: '--blend <coffee-id[:percent]>',
+            description:
+              'Import every new roast as this blend: one coffee per flag, as <coffee-id> or <coffee-id>:<percent>, two to eight in all, percents adding up to 100 or all left off for an even split; cannot be combined with --coffee-id, --auto-match or --prompt-each',
           },
           {
             flags: '--batch-prefix <name>',
@@ -1714,7 +1724,7 @@ const commandGroups: CliCommandGroupContract[] = [
           {
             flags: '--auto-match',
             description:
-              'Match each new roast to a stocked inventory item automatically from details in its .alog file; cannot be combined with --coffee-id',
+              'Match each new roast to a stocked inventory item automatically from details in its .alog file, as a blend with even percents when the file names several stocked coffees; cannot be combined with --coffee-id',
           },
           {
             flags: '--commit-mode <batch|individual>',

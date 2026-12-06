@@ -17,6 +17,9 @@ import { listInventory } from '../inventory.js';
 import { AuthError } from '../errors.js';
 import { localDateIso } from '../prompts.js';
 
+/** One coffee of a blend: an inventory ID and, for every coffee or none, its percent. */
+export type WatchBlend = Array<{ coffeeId: number; percent?: number }>;
+
 // ─── Roast importer seam ────────────────────────────────────────────────────
 
 /**
@@ -28,6 +31,8 @@ export interface WatchRoastImportArgs {
   fileContent: string;
   fileName: string;
   coffeeId: number;
+  /** Two to eight coffees roasted together. When set, the roast is a blend and `coffeeId` is its primary coffee. */
+  blend?: WatchBlend;
   batchName: string;
   /** Batch to save the roast in, by id. When set, the roast takes that batch's name. */
   batchId?: string;
@@ -74,6 +79,8 @@ export interface WatchSession {
   directory: string;
   coffeeId: number;
   coffeeName: string;
+  /** A blend every file of the session is imported as (`--blend`). */
+  blend?: WatchBlend;
   batchPrefix: string;
   promptEach?: boolean;
   autoMatch?: boolean;
@@ -110,6 +117,8 @@ export interface ImportRecord {
   importedAt: string;
   selectedCoffeeId?: number;
   selectedCoffeeName?: string;
+  /** Set when the roast is imported as a blend; `selectedCoffeeId` is then its primary coffee. */
+  selectedBlend?: WatchBlend;
   // AI matching fields
   aiMatch?: {
     coffeeName: string;
@@ -122,6 +131,7 @@ export interface ImportRecord {
 interface StartWatchOpts {
   coffeeId: number;
   coffeeName: string;
+  blend?: WatchBlend;
   batchPrefix: string;
   commitMode?: 'batch' | 'individual';
   startedAt?: string;
@@ -188,6 +198,7 @@ interface QueuedImport {
   record: ImportRecord;
   coffeeId: number;
   coffeeName: string;
+  blend?: WatchBlend;
   fileContent?: string;
 }
 
@@ -632,6 +643,7 @@ export async function startWatch(
     directory,
     coffeeId: opts.coffeeId,
     coffeeName: opts.coffeeName,
+    ...(opts.blend !== undefined ? { blend: opts.blend } : {}),
     batchPrefix: opts.batchPrefix,
     promptEach: opts.promptEach ?? false,
     autoMatch: opts.autoMatch ?? false,
@@ -671,6 +683,7 @@ export async function startWatch(
         record,
         coffeeId: record.selectedCoffeeId,
         coffeeName: record.selectedCoffeeName,
+        ...(record.selectedBlend !== undefined ? { blend: record.selectedBlend } : {}),
       });
     }
   }
@@ -814,7 +827,7 @@ export async function startWatch(
   }
 
   async function commitQueuedImport(queued: QueuedImport): Promise<void> {
-    const { record, coffeeId, coffeeName } = queued;
+    const { record, coffeeId, coffeeName, blend } = queued;
 
     let fileContent = queued.fileContent;
     if (!fileContent) {
@@ -840,6 +853,7 @@ export async function startWatch(
         fileContent,
         fileName: record.fileName,
         coffeeId,
+        ...(blend !== undefined ? { blend } : {}),
         batchName: record.batchName,
         ...(batchId !== undefined ? { batchId } : {}),
         ozIn: opts.ozIn,
@@ -861,6 +875,7 @@ export async function startWatch(
       record.importedAt = new Date().toISOString();
       record.selectedCoffeeId = coffeeId;
       record.selectedCoffeeName = coffeeName;
+      if (blend !== undefined) record.selectedBlend = blend;
       queuedImports.delete(record.fileName);
       await saveSession(session);
 
@@ -891,6 +906,7 @@ export async function startWatch(
     // If promptEach: let user override the bean selection
     let effectiveCoffeeId = opts.coffeeId;
     let effectiveCoffeeName = opts.coffeeName;
+    let effectiveBlend: WatchBlend | undefined = opts.blend;
     if (opts.promptEach) {
       const { pickBean } = await import('./forms.js');
       process.stderr.write(`\nNew file detected: ${filename}\n`);
@@ -992,8 +1008,9 @@ export async function startWatch(
       }
       effectiveCoffeeId = aiResult.coffeeId!;
       effectiveCoffeeName = aiResult.coffeeName!;
+      effectiveBlend = aiResult.blend;
       process.stderr.write(
-        `${aiResult.matchMethod === 'inventory' ? '✓ Inventory matched' : '🤖 AI matched'}: ${filename} → ${effectiveCoffeeName} (${aiResult.aiMatch!.confidence}% confidence)\n` +
+        `${aiResult.matchMethod === 'inventory' ? '✓ Inventory matched' : '🤖 AI matched'}: ${filename} → ${effectiveCoffeeName}${effectiveBlend ? ` blend of ${effectiveBlend.length} coffees` : ''} (${aiResult.aiMatch!.confidence}% confidence)\n` +
           `   Reasoning: ${aiResult.aiMatch!.reasoning}\n`
       );
     }
@@ -1010,6 +1027,7 @@ export async function startWatch(
       importedAt: new Date().toISOString(),
       selectedCoffeeId: effectiveCoffeeId,
       selectedCoffeeName: effectiveCoffeeName,
+      ...(effectiveBlend !== undefined ? { selectedBlend: effectiveBlend } : {}),
       ...(aiMatchField !== undefined ? { aiMatch: aiMatchField } : {}),
       ...(aiResult?.matchMethod !== undefined ? { matchMethod: aiResult.matchMethod } : {}),
     };
@@ -1019,6 +1037,7 @@ export async function startWatch(
       record,
       coffeeId: effectiveCoffeeId,
       coffeeName: effectiveCoffeeName,
+      ...(effectiveBlend !== undefined ? { blend: effectiveBlend } : {}),
       fileContent,
     };
 
@@ -1083,7 +1102,9 @@ export async function startWatch(
     ? 'auto-match mode'
     : opts.promptEach
       ? 'prompt-each mode'
-      : `coffee: ${opts.coffeeName}`;
+      : opts.blend
+        ? `blend of ${opts.blend.length} coffees`
+        : `coffee: ${opts.coffeeName}`;
   const namingLabel =
     commitMode === 'batch'
       ? `batch: "${opts.batchPrefix}"${session.batchId !== undefined ? `, batch ID ${session.batchId}` : ''}`
@@ -1248,6 +1269,7 @@ interface AutoMatchResult {
   reason?: string;
   coffeeId?: number;
   coffeeName?: string;
+  blend?: WatchBlend;
   aiMatch?: {
     coffeeName: string;
     confidence: number;
@@ -1383,6 +1405,39 @@ async function runAutoMatch(
 
     const { inventoryId, coffeeName, confidence, reasoning } = result.match;
     const aiMatch = { coffeeName, confidence, reasoning };
+
+    // A blend: every component must be a stocked coffee we sent. Otherwise the
+    // roast goes to review rather than importing a guessed recipe.
+    if (result.blend) {
+      const names = result.blend.components.map((c) => c.coffeeName).join(' + ');
+      const blendMatch = {
+        coffeeName: names,
+        confidence: result.blend.confidence,
+        reasoning: result.blend.reasoning,
+      };
+      if (result.blend.confidence < 50) {
+        return {
+          skip: true,
+          reason: `Low AI confidence (${result.blend.confidence}%) on blend ${names}`,
+          aiMatch: blendMatch,
+        };
+      }
+      const known = new Set(inventory.map((item) => item.id));
+      if (!result.blend.components.every((c) => known.has(c.inventoryId))) {
+        return { skip: true, reason: 'AI blend named unknown inventory', aiMatch: blendMatch };
+      }
+      return {
+        skip: false,
+        coffeeId: result.blend.components[0]!.inventoryId,
+        coffeeName: names,
+        blend: result.blend.components.map((c) => ({
+          coffeeId: c.inventoryId,
+          percent: c.percent,
+        })),
+        aiMatch: blendMatch,
+        matchMethod: 'ai',
+      };
+    }
 
     if (confidence < 50) {
       return {

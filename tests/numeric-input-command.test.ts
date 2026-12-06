@@ -342,4 +342,29 @@ describe('strict numeric command input', () => {
     expect(error).toMatchObject({ code: 'INVALID_ARGUMENT', exitCode: 2 });
     expect(error.message).toContain('Missing --acidity');
   });
+
+  it.each([
+    {
+      label: 'roast import --form',
+      args: ['roast', 'import', '--form', '--blend', '7:60', '--blend', '12:40', '--json'],
+      formMode: undefined,
+    },
+    {
+      label: 'roast import with form-mode config and no file',
+      args: ['roast', 'import', '--blend', '7:60', '--blend', '12:40', '--json'],
+      formMode: true,
+    },
+    {
+      label: 'roast watch --form',
+      args: ['roast', 'watch', '--form', '--blend', '7:60', '--blend', '12:40', '--json'],
+      formMode: undefined,
+    },
+  ])('rejects --blend with the interactive form for $label before prompting', (c) => {
+    const result = runCli(c.args, c.formMode === undefined ? {} : { formMode: c.formMode });
+    const error = parseError(result.stderr);
+
+    expect(result.status).toBe(2);
+    expect(error).toMatchObject({ code: 'INVALID_ARGUMENT', exitCode: 2 });
+    expect(error.message).toContain('--blend cannot be combined with --form');
+  });
 });
