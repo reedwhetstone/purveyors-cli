@@ -250,3 +250,23 @@ describe('SDK-backed roast and sales data planes', () => {
     expect(createParchmentClient).not.toHaveBeenCalled();
   });
 });
+
+describe('roast blend requests', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('sends a blend on create and clears it on update', async () => {
+    const create = vi.fn().mockResolvedValue(ok({ data: { roast_id: 1 } }));
+    const update = vi.fn().mockResolvedValue(ok({ data: { roast_id: 1 } }));
+    vi.mocked(createParchmentClient).mockResolvedValue({ roasts: { create, update } } as never);
+    const blend = [
+      { coffeeId: 7, percent: 25 },
+      { coffeeId: 12, percent: 75 },
+    ];
+
+    await createRoast({ blend, ozIn: 16 });
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ blend, ozIn: 16 });
+
+    await updateRoast(1, { blend: null });
+    expect(update).toHaveBeenCalledWith(1, { blend: null });
+  });
+});

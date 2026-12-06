@@ -812,7 +812,8 @@ next. The download requires Studio access.
 
 `roast create` flags:
 
-- `--coffee-id <id>`; required in flag mode
+- `--coffee-id <id>`; required in flag mode unless you pass `--blend`
+- `--blend <coffee-id[:percent]>`; repeat once per coffee for a roast of two to eight coffees (see Blends below)
 - `--batch-id <uuid>`; add the roast to an existing batch
 - `--batch-name <name>`; add the roast to your batch with this name on the roast date, or start one
 - `--oz-in <oz>`
@@ -830,6 +831,8 @@ next. The download requires Studio access.
 - `--oz-out <oz>`
 - `--notes <text>`
 - `--targets <text>`
+- `--blend <coffee-id[:percent]>`; replace the roast's blend
+- `--clear-blend`; turn a blended roast back into a single-coffee roast
 
 `roast import [file]` flags:
 
@@ -880,6 +883,8 @@ purvey roast chart 123 --target-points 120 --json
 purvey roast artisan-file 123 --output ~/artisan/
 purvey roast list --batch-id 7c1d4e2a-9b3f-4a6c-8d5e-2f1a0b9c8d7e --pretty
 purvey roast create --coffee-id 7 --batch-name "Ethiopia Guji Light" --oz-in 16
+purvey roast create --blend 7:60 --blend 12:40 --oz-in 16
+purvey roast update 123 --clear-blend
 purvey roast import ~/artisan/ethiopia.alog --coffee-id 7 --roast-targets "Aim for 18% development"
 purvey roast import ~/artisan/second.alog --coffee-id 7 --batch-id 7c1d4e2a-9b3f-4a6c-8d5e-2f1a0b9c8d7e
 purvey roast from-reference 5ea1af6f-234c-43a9-9bf8-5678dd24f854 8d2c41e0-7b9a-4f3e-a6d1-2c9e5f07b3a4 --coffee-id 7
@@ -890,6 +895,7 @@ Notes:
 
 - Roast commands require an authenticated `member` role.
 - `--coffee-id` uses inventory IDs.
+- Blends: `roast create --blend 7:75 --blend 12:25 --oz-in 16 --oz-out 13.6` records one roast of several coffees. Give a percent for every coffee (adding up to 100) or for none to split evenly. The roast's weights in and out are divided by percent, so that example draws 12 oz and 4 oz in and attributes 10.2 oz and 3.4 oz out. `roast get` and `roast list` return `blend`, one entry per coffee with `coffee_id`, `coffee_name`, `percent`, `oz_in`, and `oz_out` (null for a single-coffee roast). The largest coffee is the roast's `coffee_id`. `roast update --blend` replaces the blend and `--clear-blend` removes it. Sales and profit still count a blended roast under its largest coffee, and an even three-way split reads back as 33.3333 percent each.
 - `roast import` and `roast watch` normalize pasted paths by trimming whitespace, removing one layer of matching quotes, and accepting common shell-escaped characters.
 - `roast from-reference` creates a roast from the Artisan file uploaded with `reference-profile import`, so the `.alog` does not need to be on this machine. It also requires Studio access. Only an uploaded Artisan reference qualifies: a generated plan is never recorded as a roast, and a reference saved from a past roast is refused because that roast is already in your history. Output is Parchment's response unchanged: the created roast with its curve, an import summary, and the reference it came from.
 - `roast watch --auto-match` is mutually exclusive with `--coffee-id`.

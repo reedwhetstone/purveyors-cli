@@ -154,9 +154,45 @@ export const getRoastChartDataSchema = z.object({
 
 export type GetRoastChartDataInput = z.input<typeof getRoastChartDataSchema>;
 
+/** One coffee of a blend: an inventory ID and, for every coffee or none, its percent of the roast. */
+export const roastBlendEntrySchema = z.object({
+  coffeeId: z.number().int().min(1).max(POSTGRES_INT4_MAX),
+  percent: z.number().gt(0).max(100).optional(),
+});
+
+/** A blend holds two to eight coffees, each named once. */
+export const roastBlendSchema = z
+  .array(roastBlendEntrySchema)
+  .min(2, 'A blend needs at least two coffees.')
+  .max(8, 'A blend holds at most eight coffees.')
+  .superRefine((entries, ctx) => {
+    if (new Set(entries.map((e) => e.coffeeId)).size !== entries.length) {
+      ctx.addIssue({ code: 'custom', message: 'Name each coffee once in a blend.' });
+    }
+    const withPercent = entries.filter((e) => e.percent !== undefined).length;
+    if (withPercent !== 0 && withPercent !== entries.length) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Give a percent for every coffee in the blend, or for none to split it evenly.',
+      });
+    }
+    if (withPercent === entries.length) {
+      const total = entries.reduce((sum, e) => sum + (e.percent ?? 0), 0);
+      if (Math.abs(total - 100) > 0.01) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Blend percents must add up to 100 (got ${Number(total.toFixed(4))}).`,
+        });
+      }
+    }
+  });
+
+export type RoastBlendInput = z.input<typeof roastBlendSchema>;
+
 export const createRoastSchema = z
   .object({
-    coffeeId: z.number().int().min(1).max(POSTGRES_INT4_MAX),
+    coffeeId: z.number().int().min(1).max(POSTGRES_INT4_MAX).optional(),
+    blend: roastBlendSchema.optional(),
     batchId: roastBatchIdSchema.optional(),
     batchName: z.string().optional(),
     ozIn: z.number().positive().optional(),
@@ -165,6 +201,9 @@ export const createRoastSchema = z
     notes: z.string().optional(),
     targets: z.string().optional(),
     roasterType: z.string().optional(),
+  })
+  .refine((v) => v.coffeeId !== undefined || v.blend !== undefined, {
+    message: 'Pass a coffeeId, or a blend of two or more coffees.',
   })
   .superRefine(refuseBatchIdWithName);
 
@@ -203,10 +242,12 @@ export const updateRoastSchema = z
     batchId: roastBatchIdSchema.optional(),
     batchName: z.string().optional(),
     targets: z.string().optional(),
+    /** A blend replaces the roast's blend; null clears it. */
+    blend: roastBlendSchema.nullable().optional(),
   })
   .refine((v) => Object.keys(v).some((k) => v[k as keyof typeof v] !== undefined), {
     message:
-      'No update fields provided. Pass at least one of: notes, ozOut, batchId, batchName, targets.',
+      'No update fields provided. Pass at least one of: notes, ozOut, batchId, batchName, targets, blend.',
   })
   .superRefine(refuseBatchIdWithName);
 
