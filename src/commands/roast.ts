@@ -18,8 +18,10 @@ import {
   parseRoastBatchId,
   ROAST_CHART_TARGET_POINTS,
   ROAST_SEARCH_MAX_LENGTH,
+  roastBlendSchema,
 } from '../lib/roast.js';
 import type {
+  RoastBlendInput,
   RoastProfile,
   TemperatureEntry,
   RoastEventEntry,
@@ -202,6 +204,48 @@ export function mapSdkImportResult(
     coffee_name: roast.coffee_name ?? '',
     coffee_id: roast.coffee_id ?? fallbackCoffeeId,
   };
+}
+
+/** Repeatable `--blend <coffeeId[:percent]>` collector. */
+function collectBlendEntry(value: string, previous: string[] = []): string[] {
+  return [...previous, value];
+}
+
+/**
+ * Read repeated `--blend <coffee-id>[:<percent>]` values into blend entries.
+ * Parchment checks the blend against the caller's inventory; the shape (two to
+ * eight distinct coffees, percents for all or none adding up to 100) is checked
+ * here so a typo fails before a request is sent.
+ */
+function parseBlendOption(values: unknown): RoastBlendInput | undefined {
+  if (values === undefined) return undefined;
+  const entries = (values as string[]).map((raw) => {
+    const [idPart, percentPart, ...rest] = raw.split(':');
+    if (rest.length > 0 || idPart === undefined || idPart.trim() === '') {
+      throw new PrvrsError(
+        'INVALID_ARGUMENT',
+        `Invalid --blend "${raw}". Use <coffee-id> or <coffee-id>:<percent>, such as 7:60.`
+      );
+    }
+    const coffeeId = parseRoastInt4Id(idPart.trim(), '--blend coffee ID');
+    if (percentPart === undefined) return { coffeeId };
+    const percent = parseStrictFiniteNumber(percentPart.trim());
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
+      throw new PrvrsError(
+        'INVALID_ARGUMENT',
+        `Invalid percent in --blend "${raw}". Use a number above 0 and up to 100.`
+      );
+    }
+    return { coffeeId, percent };
+  });
+  const parsed = roastBlendSchema.safeParse(entries);
+  if (!parsed.success) {
+    throw new PrvrsError(
+      'INVALID_ARGUMENT',
+      `Invalid --blend: ${parsed.error.issues.map((i) => i.message).join(' ')}`
+    );
+  }
+  return parsed.data;
 }
 
 /**
@@ -615,6 +659,7 @@ Notes:
     .command('create')
     .description('Create a new roast profile')
     .option('--coffee-id <id>')
+    .option('--blend <coffee-id[:percent]>', '', collectBlendEntry)
     .option('--batch-id <uuid>')
     .option('--batch-name <name>')
     .option('--oz-in <oz>')
@@ -634,10 +679,16 @@ Examples:
   purvey roast create --coffee-id 42 --oz-in 12 --oz-out 9.8 --roast-date 2026-03-15
   purvey roast create --coffee-id 7 --notes "Extended drying phase, aimed for medium roast"
   purvey roast create --coffee-id 7 --targets "FC at 390F, 18% development" --roaster-type "Aillio Bullet"
+  purvey roast create --blend 7:60 --blend 12:40 --oz-in 16
+  purvey roast create --blend 7 --blend 12 --blend 31 --oz-in 15   # even three-way split
   purvey roast create --form     # interactive wizard
 
-Required flags: --coffee-id (inventory ID)
+Required flags: --coffee-id (inventory ID), or --blend for a roast of several coffees
   Use 'purvey inventory list' to find your --coffee-id.
+  --blend takes <coffee-id>:<percent> and is repeated once per coffee (two to eight). Percents add up to 100.
+  Leave every percent off to split the roast evenly. Do not combine --blend with --coffee-id.
+  The weights in and out are split across the coffees by percent; the output lists each coffee's share in blend.
+  The largest coffee becomes the roast's coffee_id. Sales and profit still count a blended roast under that coffee.
   Prefer 'purvey roast import' if you have an Artisan .alog file.
 
 Batch:
@@ -656,7 +707,8 @@ Batch:
         // Auto-enter form mode if config form-mode is true and the required
         // inventory selector is missing. Roast date defaults to today.
         const formMode =
-          opts.form || (!opts.coffeeId && (await getConfigValue('form-mode')) === 'true');
+          opts.form ||
+          (!opts.coffeeId && !opts.blend && (await getConfigValue('form-mode')) === 'true');
         if (formMode) {
           p.intro('Create Roast Profile');
 
@@ -731,14 +783,24 @@ Batch:
         }
 
         // ── Flag-based mode ────────────────────────────────────────────────
-        if (!opts.coffeeId) {
+        const blend = parseBlendOption(opts.blend);
+        if (!opts.coffeeId && blend === undefined) {
           throw new PrvrsError(
             'INVALID_ARGUMENT',
-            'Missing --coffee-id. Use --form for interactive mode.'
+            'Missing --coffee-id or --blend. Use --form for interactive mode.'
+          );
+        }
+        if (opts.coffeeId && blend !== undefined) {
+          throw new PrvrsError(
+            'INVALID_ARGUMENT',
+            'Use either --coffee-id or --blend, not both. A blend names every coffee of the roast.'
           );
         }
 
-        const coffeeId = parseRoastInt4Id(opts.coffeeId as string, '--coffee-id');
+        const coffeeId =
+          opts.coffeeId !== undefined
+            ? parseRoastInt4Id(opts.coffeeId as string, '--coffee-id')
+            : undefined;
         const batchTarget = parseRoastBatchTarget(opts);
 
         let ozIn: number | undefined;
@@ -757,6 +819,7 @@ Batch:
 
         const data = await createRoast({
           coffeeId,
+          blend,
           ...batchTarget,
           ozIn,
           ozOut,
@@ -780,6 +843,8 @@ Batch:
     .option('--batch-id <uuid>')
     .option('--batch-name <name>')
     .option('--targets <text>')
+    .option('--blend <coffee-id[:percent]>', '', collectBlendEntry)
+    .option('--clear-blend')
     .addHelpText(
       'after',
       `
@@ -790,8 +855,14 @@ Examples:
   purvey roast update 123 --batch-name "Ethiopia Guji Light #3"
   purvey roast update 123 --targets "Aim for FC at 390F, 18% dev"
   purvey roast update 123 --notes "Great roast" --oz-out 10.2
+  purvey roast update 123 --blend 7:75 --blend 12:25
+  purvey roast update 123 --clear-blend
 
 Notes:
+  --blend replaces the roast's blend with two to eight coffees, as on 'roast create': repeat it once
+  per coffee as <coffee-id>:<percent>, with percents adding up to 100 or all left off for an even split.
+  --clear-blend turns a blended roast back into a single-coffee roast of its largest coffee.
+  Use one of --blend and --clear-blend, not both.
   At least one flag required. Pass only the fields you want to change.
   --oz-out triggers automatic weight_loss_percent recalculation if oz_in exists.
   --targets replaces the roast targets (your plan or goals for the roast).
@@ -814,8 +885,17 @@ Notes:
         }
 
         const batchTarget = parseRoastBatchTarget(opts);
+        const blendOpt = parseBlendOption(opts.blend);
+        if (blendOpt !== undefined && opts.clearBlend) {
+          throw new PrvrsError(
+            'INVALID_ARGUMENT',
+            'Use either --blend or --clear-blend, not both.'
+          );
+        }
+        const blend = opts.clearBlend ? null : blendOpt;
 
         if (
+          blend === undefined &&
           opts.notes === undefined &&
           ozOut === undefined &&
           batchTarget.batchId === undefined &&
@@ -824,7 +904,7 @@ Notes:
         ) {
           throw new PrvrsError(
             'INVALID_ARGUMENT',
-            'No update fields provided. Pass at least one of: --notes, --oz-out, --batch-id, --batch-name, --targets.'
+            'No update fields provided. Pass at least one of: --notes, --oz-out, --batch-id, --batch-name, --targets, --blend, --clear-blend.'
           );
         }
 
@@ -833,6 +913,7 @@ Notes:
           ozOut,
           ...batchTarget,
           targets: opts.targets as string | undefined,
+          blend,
         });
 
         success(`Roast profile ${roastId} updated.`);

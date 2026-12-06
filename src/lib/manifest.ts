@@ -1451,8 +1451,13 @@ const commandGroups: CliCommandGroupContract[] = [
         options: [
           {
             flags: '--coffee-id <id>',
-            description: 'Inventory ID of the coffee you roasted (not a catalog ID)',
-            requiredInFlagMode: true,
+            description:
+              'Inventory ID of the coffee you roasted (not a catalog ID); required unless you pass --blend',
+          },
+          {
+            flags: '--blend <coffee-id[:percent]>',
+            description:
+              'One coffee of a blend, as <coffee-id> or <coffee-id>:<percent>; repeat for each coffee, two to eight in all. Percents add up to 100, or leave them all off to split the roast evenly. Weights in and out are divided by percent',
           },
           {
             flags: '--batch-id <uuid>',
@@ -1485,7 +1490,10 @@ const commandGroups: CliCommandGroupContract[] = [
               'Prompt for an inventory coffee, batch name, weight in, notes, and targets; the roast date is set to today and targets are saved in the notes',
           },
         ],
-        notes: ['Pass --batch-id or --batch-name, not both. The created roast includes batch_id.'],
+        notes: [
+          'Pass --batch-id or --batch-name, not both. The created roast includes batch_id.',
+          'Pass --coffee-id for one coffee or --blend for several, not both. A blended roast lists each coffee with its percent and its part of the weight in and out in blend; the largest coffee is the roast coffee_id. Sales and profit still count a blended roast under that coffee.',
+        ],
       },
       {
         name: 'update',
@@ -1519,6 +1527,16 @@ const commandGroups: CliCommandGroupContract[] = [
               'Move the roast into your batch with this name on the roast date, or start one',
           },
           { flags: '--targets <text>', description: 'Replace the roast targets' },
+          {
+            flags: '--blend <coffee-id[:percent]>',
+            description:
+              'One coffee of a blend, as <coffee-id> or <coffee-id>:<percent>; repeat for each coffee, two to eight in all. Percents add up to 100, or leave them all off to split the roast evenly. Replaces any existing blend; use instead of --clear-blend',
+          },
+          {
+            flags: '--clear-blend',
+            description:
+              'Turn a blended roast back into a single-coffee roast of its largest coffee; use instead of --blend',
+          },
         ],
         notes: [
           '--batch-id and --batch-name move this roast between batches. To rename a batch, use roast-batch update --name.',

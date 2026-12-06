@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { updateRoastSchema } from '../src/lib/roast.js';
+import { createRoastSchema, updateRoastSchema } from '../src/lib/roast.js';
 
 describe('updateRoastSchema', () => {
   it('accepts notes only', () => {
@@ -62,5 +62,38 @@ describe('updateRoastSchema', () => {
   it('rejects negative ozOut', () => {
     const result = updateRoastSchema.safeParse({ ozOut: -5 });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('roast blends', () => {
+  it('accepts a blend on update, and null to clear it', () => {
+    expect(
+      updateRoastSchema.safeParse({
+        blend: [
+          { coffeeId: 7, percent: 75 },
+          { coffeeId: 12, percent: 25 },
+        ],
+      }).success
+    ).toBe(true);
+    expect(updateRoastSchema.safeParse({ blend: null }).success).toBe(true);
+  });
+
+  it('rejects one-coffee, duplicate, partial, and off-total blends', () => {
+    const bad = [
+      [{ coffeeId: 7 }],
+      [{ coffeeId: 7 }, { coffeeId: 7 }],
+      [{ coffeeId: 7, percent: 50 }, { coffeeId: 12 }],
+      [
+        { coffeeId: 7, percent: 50 },
+        { coffeeId: 12, percent: 40 },
+      ],
+    ];
+    for (const blend of bad) expect(updateRoastSchema.safeParse({ blend }).success).toBe(false);
+  });
+
+  it('create takes a blend in place of a coffeeId, and needs one of them', () => {
+    const blend = [{ coffeeId: 7 }, { coffeeId: 12 }, { coffeeId: 31 }];
+    expect(createRoastSchema.safeParse({ blend }).success).toBe(true);
+    expect(createRoastSchema.safeParse({ ozIn: 16 }).success).toBe(false);
   });
 });

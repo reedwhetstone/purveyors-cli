@@ -11,8 +11,8 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
       '@purveyors/sdk':
-        specifier: ^0.65.0
-        version: 0.65.0
+        specifier: ^0.66.0
+        version: 0.66.0
       chalk:
         specifier: ^5.4.1
         version: 5.6.2
@@ -400,10 +400,10 @@ packages:
         integrity: sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og==,
       }
 
-  '@purveyors/sdk@0.65.0':
+  '@purveyors/sdk@0.66.0':
     resolution:
       {
-        integrity: sha512-HvCVYp9CT7K3mQRs+Oo3Nnt9DcxskMWITYE1d+k0CignIIOdPYJhKDRvxAzDLjoxZEGlpXAU/QOu/TAoKQLoCA==,
+        integrity: sha512-9ACRSQ0kyHt9UW/sSvXu4SHIPhhL6DX7vd2hwRnloDqqA+lMpHUxahu31x86SenpcN9iOiLvC0KOXW1zL7RRFg==,
       }
 
   '@rollup/rollup-android-arm-eabi@4.59.0':
@@ -1978,7 +1978,7 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
-  '@purveyors/sdk@0.65.0':
+  '@purveyors/sdk@0.66.0':
     dependencies:
       openapi-fetch: 0.13.8
 
