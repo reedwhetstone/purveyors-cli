@@ -6,9 +6,9 @@
  * and shows a verification table when the session ends (Ctrl+C).
  */
 
-import { watch, type FSWatcher } from 'fs';
-import { readFile, access, writeFile, mkdir } from 'fs/promises';
-import { join, extname } from 'path';
+import { watch, type FSWatcher } from 'chokidar';
+import { readFile, access, writeFile, mkdir, lstat, open, readdir } from 'fs/promises';
+import { join, extname, basename, dirname, resolve as resolvePath } from 'path';
 import { constants } from 'fs';
 import type { CredentialContext } from '../auth-client.js';
 import type { ImportRoastResult } from '../roast.js';
@@ -138,9 +138,6 @@ interface StartWatchOpts {
 }
 
 export interface StartWatchRuntime {
-  accessImpl?: typeof access;
-  readFileImpl?: typeof readFile;
-  readdirImpl?: (typeof import('fs/promises'))['readdir'];
   saveWatchSessionImpl?: typeof saveWatchSession;
   roastImporter?: WatchRoastImporter;
   /** Required in batch commit mode, where the session saves every roast into one batch. */
@@ -575,8 +572,6 @@ export async function startWatch(
   opts: StartWatchOpts,
   runtime: StartWatchRuntime = {}
 ): Promise<WatchSession> {
-  const accessFile = runtime.accessImpl ?? access;
-  const readFileText = runtime.readFileImpl ?? readFile;
   const saveSession = runtime.saveWatchSessionImpl ?? saveWatchSession;
   if (!runtime.roastImporter) {
     throw new Error('startWatch requires a roastImporter to import roasts.');
@@ -606,28 +601,38 @@ export async function startWatch(
     });
   const inventoryLister = runtime.inventoryLister ?? listInventory;
 
-  // 1. Validate directory exists
+  // Keep the initial scan enabled: files arriving after this snapshot but
+  // before Chokidar is ready are new too. Never import history on a failed scan.
+  const root = resolvePath(directory);
+  let excluded: Set<string>;
   try {
-    await accessFile(directory, constants.R_OK);
+    if (!(await lstat(root)).isDirectory()) throw new Error('Expected a directory');
+    excluded = new Set((await readdir(root)).filter(isAlogFile));
   } catch {
     throw new Error(`Directory not found or not readable: "${directory}"`);
   }
 
-  // 2. Snapshot existing .alog files so we only react to NEW ones
-  const readdirEntries = runtime.readdirImpl ?? (await import('fs/promises')).readdir;
-  const existingFiles = new Set<string>();
-  try {
-    const entries = await readdirEntries(directory);
-    for (const entry of entries) {
-      if (isAlogFile(entry)) {
-        existingFiles.add(entry);
-      }
+  // Recheck after prompts and on resume, when there may be no watcher event.
+  async function readRoast(filename: string): Promise<string> {
+    if (
+      basename(filename) !== filename ||
+      !isAlogFile(filename) ||
+      !(await lstat(root)).isDirectory()
+    ) {
+      throw new Error('Expected an .alog file in the watched directory');
     }
-  } catch {
-    // Non-fatal — if readdir fails we just won't filter pre-existing files
+    const path = join(root, filename);
+    if (!(await lstat(path)).isFile()) throw new Error('Expected a regular file');
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) throw new Error('Expected a regular file');
+      return await file.readFile('utf-8');
+    } finally {
+      await file.close();
+    }
   }
 
-  // 3. Create session state
+  // Create session state
   const session: WatchSession = {
     directory,
     coffeeId: opts.coffeeId,
@@ -652,7 +657,8 @@ export async function startWatch(
       : [],
   };
 
-  // 4. Debounce map: filename → timeout handle
+  // Keep the two-second quiet period cancellable. Chokidar 4's
+  // awaitWriteFinish polls even after close() while a writer stays active.
   const debounceTimers = new Map<string, NodeJS.Timeout>();
 
   // Track in-progress files to avoid double-processing
@@ -666,6 +672,7 @@ export async function startWatch(
   let nextSequence = nextSequenceAfter(session.imports);
 
   for (const record of session.imports) {
+    if (record.status === 'success' || record.status === 'pending') excluded.add(record.fileName);
     if (record.status === 'pending' && record.selectedCoffeeId && record.selectedCoffeeName) {
       queuedImports.set(record.fileName, {
         record,
@@ -818,10 +825,8 @@ export async function startWatch(
 
     let fileContent = queued.fileContent;
     if (!fileContent) {
-      const filePath = join(directory, record.fileName);
       try {
-        await accessFile(filePath, constants.R_OK);
-        fileContent = await readFileText(filePath, 'utf-8');
+        fileContent = await readRoast(record.fileName);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'Unreadable';
         record.status = 'failed';
@@ -855,6 +860,7 @@ export async function startWatch(
       record.roastId = result.roast_id;
       record.batchId = batchId ?? result.batch_id;
       record.status = 'success';
+      excluded.add(record.fileName);
       record.error = undefined;
       record.milestones = result.milestones;
       record.phases = result.phases;
@@ -936,12 +942,9 @@ export async function startWatch(
       effectiveCoffeeName = bean.name;
     }
 
-    const filePath = join(directory, filename);
-
     let fileContent: string;
     try {
-      await accessFile(filePath, constants.R_OK);
-      fileContent = await readFileText(filePath, 'utf-8');
+      fileContent = await readRoast(filename);
     } catch (err) {
       const record: ImportRecord = {
         fileName: filename,
@@ -1024,6 +1027,7 @@ export async function startWatch(
 
     try {
       if (commitMode === 'batch') {
+        excluded.add(filename);
         queuedImports.set(filename, queued);
         await saveSession(session);
         process.stderr.write(
@@ -1040,15 +1044,23 @@ export async function startWatch(
     }
   }
 
-  // debounced handler
-  function onFileEvent(filename: string): void {
-    if (!isAlogFile(filename) || shuttingDown) return;
-    // Skip files that were present when we started
-    if (existingFiles.has(filename)) return;
+  function cancelPending(path: string): void {
+    const filename = basename(path);
+    clearTimeout(debounceTimers.get(filename));
+    debounceTimers.delete(filename);
+  }
 
-    if (debounceTimers.has(filename)) {
-      clearTimeout(debounceTimers.get(filename)!);
-    }
+  function onFileEvent(path: string): void {
+    const filename = basename(path);
+    if (
+      dirname(path) !== root ||
+      !isAlogFile(filename) ||
+      shuttingDown ||
+      excluded.has(filename) ||
+      processing.has(filename)
+    )
+      return;
+    cancelPending(path);
     debounceTimers.set(
       filename,
       setTimeout(() => {
@@ -1067,11 +1079,17 @@ export async function startWatch(
     );
   }
 
-  // 5. Start fs.watch
   let watcher: FSWatcher;
   try {
-    watcher = watchDirectory(directory, { persistent: true }, (_eventType, filename) => {
-      if (filename) onFileEvent(filename);
+    watcher = watchDirectory(root, {
+      depth: 0,
+      followSymlinks: false,
+      atomic: true,
+      ignored: (path, stats) =>
+        resolvePath(path) !== root &&
+        (!isAlogFile(path) ||
+          excluded.has(basename(path)) ||
+          (stats !== undefined && !stats.isFile())),
     });
   } catch (err) {
     throw new Error(
@@ -1088,12 +1106,15 @@ export async function startWatch(
     commitMode === 'batch'
       ? `batch: "${opts.batchPrefix}"${session.batchId !== undefined ? `, batch ID ${session.batchId}` : ''}`
       : `batch names: "${generateBatchName(opts.batchPrefix, 1)}", "${generateBatchName(opts.batchPrefix, 2)}", …`;
-  process.stderr.write(
-    `👁  Watching ${directory} for new .alog files (${modeLabel}, ${commitMode} commit mode, ${namingLabel})...\n`
-  );
-  process.stderr.write(`    Press Ctrl+C to stop and view summary.\n\n`);
+  watcher.on('add', onFileEvent).on('change', onFileEvent).on('unlink', cancelPending);
+  watcher.once('ready', () => {
+    process.stderr.write(
+      `👁  Watching ${directory} for new .alog files (${modeLabel}, ${commitMode} commit mode, ${namingLabel})...\n`
+    );
+    process.stderr.write(`    Press Ctrl+C to stop and view summary.\n\n`);
+  });
 
-  // 6. Block until SIGINT, then cleanup and return
+  // Wait for shutdown and drain active work.
   await new Promise<void>((resolve, reject) => {
     let shutdownPromise: Promise<void> | null = null;
     let repeatedSignalNoticePrinted = false;
@@ -1115,9 +1136,9 @@ export async function startWatch(
       );
     };
 
-    const shutdown = (signal: 'SIGINT' | 'SIGTERM'): Promise<void> => {
+    const shutdown = (signal: 'SIGINT' | 'SIGTERM' | Error): Promise<void> => {
       if (shutdownPromise) {
-        printRepeatedSignalNotice(signal);
+        if (typeof signal === 'string') printRepeatedSignalNotice(signal);
         return shutdownPromise;
       }
 
@@ -1129,10 +1150,9 @@ export async function startWatch(
         }
         debounceTimers.clear();
 
-        watcher.close();
-
         try {
-          await Promise.allSettled([...activeTasks]);
+          await Promise.all([watcher.close(), Promise.allSettled([...activeTasks])]);
+          if (signal instanceof Error) throw signal;
 
           process.stderr.write('\n');
           printVerificationTable(session, opts.autoMatch);
@@ -1233,6 +1253,9 @@ export async function startWatch(
       void shutdown('SIGTERM');
     };
 
+    watcher.on('error', (err) => {
+      void shutdown(new Error(`Failed to watch directory "${directory}": ${String(err)}`));
+    });
     addSignalListener('SIGINT', onSigint);
     addSignalListener('SIGTERM', onSigterm);
     cleanupExitKeyListener = addExitKeyListener(onSigint);
