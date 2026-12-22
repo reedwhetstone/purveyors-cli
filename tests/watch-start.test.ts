@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'fs/promises';
-import type { FSWatcher } from 'fs';
+import { appendFile, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'fs/promises';
+import { FSWatcher, watch } from 'chokidar';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import {
@@ -25,7 +25,7 @@ vi.mock('../src/lib/cherry.js', () => ({
   classifyRoast: classifyRoastMock,
 }));
 
-let stderrSpy: ReturnType<typeof vi.spyOn>;
+let stderrSpy: { mockRestore(): void };
 let stderrOutput: string[];
 
 function createImportResult(roastId: number) {
@@ -98,8 +98,9 @@ async function sleep(ms: number): Promise<void> {
 }
 
 function createRuntime() {
-  let callback: ((eventType: string, filename: string) => void) | null = null;
-  const close = vi.fn();
+  const watcher = new FSWatcher();
+  const close = vi.spyOn(watcher, 'close');
+  let root: string;
   const saveWatchSessionImpl = vi.fn().mockResolvedValue(undefined);
   const roastImporter = vi.fn();
   const batches = createFakeBatchStore();
@@ -131,10 +132,11 @@ function createRuntime() {
       exitKeyListener = listener;
       return cleanupExitKeyListener;
     }),
-    watchImpl: vi.fn((_directory, _options, registeredCallback) => {
-      callback = registeredCallback as (eventType: string, filename: string) => void;
-      return { close } as unknown as FSWatcher;
-    }),
+    watchImpl: (directory) => {
+      root = String(directory);
+      queueMicrotask(() => watcher.emit('ready'));
+      return watcher;
+    },
   };
 
   return {
@@ -144,11 +146,9 @@ function createRuntime() {
     roastImporter,
     batches,
     emitFileEvent(filename: string) {
-      if (!callback) {
-        throw new Error('watch callback was not registered');
-      }
-      callback('rename', filename);
+      watcher.emit('add', join(root, filename));
     },
+    watcher,
     emitSignal(signal: 'SIGINT' | 'SIGTERM') {
       const listener = signalListeners.get(signal);
       if (!listener) {
@@ -214,6 +214,164 @@ afterEach(async () => {
   await flushPromises();
 });
 
+describe('roast watch filesystem events', () => {
+  const options = {
+    coffeeId: 7,
+    coffeeName: 'Guji',
+    batchPrefix: 'Wednesday',
+    commitMode: 'individual' as const,
+  };
+  let dir: string;
+  let runtime: ReturnType<typeof createRuntime>;
+  let session: ReturnType<typeof startWatch> | undefined;
+  let events: string[];
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'purvey-watch-real-'));
+    runtime = createRuntime();
+    runtime.roastImporter.mockResolvedValue(createImportResult(123));
+    events = [];
+    runtime.runtime.debounceMs = 200;
+    runtime.runtime.watchImpl = (path, opts) =>
+      watch(path, opts).on('all', (event, file) => events.push(event + ':' + file));
+  });
+
+  afterEach(async () => {
+    if (runtime.hasSignalListener('SIGTERM')) runtime.emitSignal('SIGTERM');
+    await session;
+    session = undefined;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function start(overrides: Partial<Parameters<typeof startWatch>[3]> = {}) {
+    session = startWatch({} as never, 'user', dir, { ...options, ...overrides }, runtime.runtime);
+    await vi.waitFor(() => expect(stderrOutput.join('')).toContain('Watching ' + dir));
+  }
+
+  it('waits for the last write, prompts once and ignores later changes to a saved roast', async () => {
+    await start({ promptEach: true });
+    const path = join(dir, 'roast.ALOG');
+    await writeFile(path, 'first');
+    await vi.waitFor(() => expect(events).toContain('add:' + path));
+    await sleep(75);
+    let promptedAt = 0;
+    pickBeanMock.mockImplementationOnce(async () => {
+      promptedAt = performance.now();
+      return { id: 41, name: 'Guji' };
+    });
+    const lastWrite = performance.now();
+    await appendFile(path, ' last');
+    await vi.waitFor(() => expect(events).toContain('change:' + path));
+    await vi.waitFor(() => expect(runtime.roastImporter).toHaveBeenCalledOnce());
+    expect(promptedAt - lastWrite).toBeGreaterThanOrEqual(190);
+    expect(runtime.roastImporter).toHaveBeenCalledWith(
+      expect.objectContaining({ fileContent: 'first last', fileName: 'roast.ALOG', coffeeId: 41 })
+    );
+
+    await appendFile(path, ' saved again');
+    await sleep(350);
+    runtime.emitSignal('SIGINT');
+    expect((await session)?.imports).toHaveLength(1);
+    expect(pickBeanMock).toHaveBeenCalledOnce();
+    expect(runtime.roastImporter).toHaveBeenCalledOnce();
+  });
+
+  it('queues an atomic rename once, skipping old, nested, unrelated and linked files', async () => {
+    const old = join(dir, 'old.alog');
+    await writeFile(old, 'history');
+    await start({ commitMode: 'batch', promptEach: true });
+    await appendFile(old, ' updated');
+    await mkdir(join(dir, 'nested'));
+    await writeFile(join(dir, 'nested', 'ignored.alog'), 'nested');
+    await symlink(old, join(dir, 'linked.alog'));
+    const tmp = join(dir, 'incoming.tmp');
+    await writeFile(tmp, 'complete');
+    await rename(tmp, join(dir, 'new.alog'));
+    await vi.waitFor(() => expect(runtime.saveWatchSessionImpl).toHaveBeenCalled());
+    await writeFile(join(dir, 'new.alog'), 'overwritten');
+    await sleep(350);
+    expect(runtime.roastImporter).not.toHaveBeenCalled();
+    runtime.emitSignal('SIGTERM');
+    expect((await session)?.imports).toHaveLength(1);
+    expect(pickBeanMock).toHaveBeenCalledOnce();
+    expect(runtime.roastImporter).toHaveBeenCalledOnce();
+    expect(runtime.roastImporter).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName: 'new.alog', fileContent: 'complete' })
+    );
+  });
+
+  it('refuses a regular file replaced with a link during bean selection', async () => {
+    const file = join(dir, 'swap.alog');
+    const target = join(dir, 'target.txt');
+    await writeFile(target, 'not a roast');
+    pickBeanMock.mockImplementationOnce(async () => {
+      await rm(file);
+      await symlink(target, file);
+      return { id: 41, name: 'Guji' };
+    });
+    await start({ promptEach: true });
+    await writeFile(file, 'roast');
+    await vi.waitFor(() => expect(runtime.saveWatchSessionImpl).toHaveBeenCalled());
+    runtime.emitSignal('SIGTERM');
+    expect((await session)?.imports[0]).toMatchObject({
+      status: 'failed',
+      error: 'Expected a regular file',
+    });
+    expect(runtime.roastImporter).not.toHaveBeenCalled();
+  });
+
+  it('does not import an unfinished file when stopped', async () => {
+    runtime.runtime.debounceMs = 2000;
+    await start();
+    const file = join(dir, 'partial.alog');
+    await writeFile(file, 'partial');
+    await vi.waitFor(() => expect(events).toContain('add:' + file));
+    runtime.emitSignal('SIGINT');
+    expect((await session)?.imports).toEqual([]);
+    expect(runtime.roastImporter).not.toHaveBeenCalled();
+  });
+
+  it('resumes pending files once without following links or importing a recreated success', async () => {
+    await writeFile(join(dir, 'pending.alog'), 'pending');
+    await symlink(join(dir, 'pending.alog'), join(dir, 'link.alog'));
+    const record = {
+      batchName: options.batchPrefix,
+      importedAt: new Date().toISOString(),
+      selectedCoffeeId: 7,
+      selectedCoffeeName: 'Guji',
+      roastId: null,
+      status: 'pending' as const,
+    };
+    await start({
+      commitMode: 'batch',
+      resumeImports: [
+        { ...record, fileName: 'pending.alog' },
+        { ...record, fileName: 'link.alog' },
+        { ...record, fileName: 'saved.alog', status: 'success', roastId: 111 },
+      ],
+    });
+    await writeFile(join(dir, 'saved.alog'), 'duplicate');
+    await sleep(350);
+    runtime.emitSignal('SIGINT');
+    expect((await session)?.imports.map((r) => r.status)).toEqual(['success', 'failed', 'success']);
+    expect(runtime.roastImporter).toHaveBeenCalledOnce();
+    expect(runtime.roastImporter).toHaveBeenCalledWith(
+      expect.objectContaining({ fileName: 'pending.alog' })
+    );
+  });
+
+  it('closes the watcher and removes signal handlers on asynchronous errors', async () => {
+    runtime.runtime.watchImpl = () => runtime.watcher;
+    const result = startWatch({} as never, 'user', dir, options, runtime.runtime);
+    await vi.waitFor(() => expect(runtime.hasSignalListener('SIGINT')).toBe(true));
+    runtime.watcher.emit('error', new Error('watch failed'));
+    await expect(result).rejects.toThrow('watch failed');
+    expect(runtime.close).toHaveBeenCalledOnce();
+    expect(runtime.hasSignalListener('SIGINT')).toBe(false);
+    expect(runtime.hasSignalListener('SIGTERM')).toBe(false);
+  });
+});
+
 describe('startWatch', () => {
   it('queues batch imports and commits them on shutdown with metadata preserved', async () => {
     const watchDir = await mkdtemp(join(tmpdir(), 'purvey-watch-batch-'));
@@ -274,11 +432,17 @@ describe('startWatch', () => {
 
   it('treats Ctrl+C key bytes as shutdown when the terminal is in raw mode', async () => {
     const watchDir = await mkdtemp(join(tmpdir(), 'purvey-watch-exit-key-'));
-    const { runtime, emitFileEvent, emitExitKey, hasExitKeyListener, cleanupExitKeyListener } =
-      createRuntime();
+    const {
+      runtime,
+      roastImporter,
+      emitFileEvent,
+      emitExitKey,
+      hasExitKeyListener,
+      cleanupExitKeyListener,
+    } = createRuntime();
 
     pickBeanMock.mockResolvedValue({ id: 7, name: 'Test Coffee' });
-    runtime.roastImporter?.mockResolvedValue(createImportResult(456));
+    roastImporter.mockResolvedValue(createImportResult(456));
 
     const promise = startWatch(
       {} as never,
